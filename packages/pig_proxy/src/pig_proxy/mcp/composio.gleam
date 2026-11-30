@@ -2,6 +2,7 @@
 //// project and one host startup snapshot. Keep retired rows until reconciliation
 //// succeeds. Apply revision changes by replacing the host snapshot on restart.
 
+import gleam/bool
 import gleam/dict
 import gleam/dynamic/decode
 import gleam/json
@@ -82,10 +83,10 @@ type Row {
 
 /// Validate the operator's profile, revision, owner and exact action grants.
 pub fn binding(
-  profile: String,
-  revision: String,
-  owner: String,
-  pins: List(Pin),
+  profile profile: String,
+  revision revision: String,
+  owner owner: String,
+  pins pins: List(Pin),
 ) -> Result(Binding, Error) {
   let tools = actions(pins)
   case
@@ -168,20 +169,20 @@ fn disabled(field: String) -> json.Json {
 /// Stale IDs are deleted through the Platform API. Failed retirement prevents
 /// publishing a new snapshot and can be retried on restart.
 pub fn start(
-  path: String,
-  bindings: List(Binding),
-  key: String,
-  origin: McpOrigin,
-  http: Http,
+  path path: String,
+  bindings bindings: List(Binding),
+  key key: String,
+  origin origin: McpOrigin,
+  http http: Http,
 ) -> Result(Inventory, Error) {
   use _ <- result.try(require(token(key, "._-"), InvalidBinding))
   use contents <- result.try(
     read_inventory(path) |> result.replace_error(InvalidInventory),
   )
   use rows <- result.try(parse(
-    contents,
-    decode.list(row_decoder()),
-    InvalidInventory,
+    body: contents,
+    decoder: decode.list(row_decoder()),
+    error: InvalidInventory,
   ))
   let binding_map =
     dict.from_list(
@@ -203,7 +204,7 @@ pub fn start(
     list.partition(rows, fn(row) {
       case dict.get(binding_map, row.profile) {
         Ok(binding) -> row.revision == binding.revision
-        Error(_) -> False
+        Error(Nil) -> False
       }
     })
   use entries <- result.try(
@@ -226,29 +227,29 @@ pub fn start(
     [] -> Ok(Nil)
     _ ->
       list.try_fold(bindings, Nil, fn(_, binding) {
-        verify_pins(snapshot, binding, origin, http)
+        verify_pins(inventory: snapshot, binding:, origin:, http:)
         |> result.map(fn(_) { Nil })
       })
   })
   use _ <- result.try(
     list.try_fold(stale, Nil, fn(_, row) {
       use response <- result.try(request(
-        http,
-        Delete,
-        sessions_path <> row.session_id,
-        key,
+        http:,
+        method: Delete,
+        path: sessions_path <> row.session_id,
+        key:,
       ))
       case response {
         #(404, _) -> Ok(Nil)
         #(200, body) -> {
           use deleted <- result.try(parse(
-            body,
-            {
+            body:,
+            decoder: {
               use id <- decode.field("session_id", decode.string)
               use deleted <- decode.field("deleted", decode.bool)
               decode.success(id == row.session_id && deleted)
             },
-            InvalidResponse,
+            error: InvalidResponse,
           ))
           require(deleted, InvalidResponse)
         }
@@ -264,13 +265,13 @@ pub fn start(
 /// must still authorize each invocation against its current ingress policy and
 /// run this within its bounded upstream admission pool.
 pub fn resolve(
-  inventory: Inventory,
-  binding: Binding,
-  origin: McpOrigin,
-  http: Http,
-  discover: Discover,
+  inventory inventory: Inventory,
+  binding binding: Binding,
+  origin origin: McpOrigin,
+  http http: Http,
+  discover discover: Discover,
 ) -> Result(Endpoint, Error) {
-  use endpoint <- result.try(verify_pins(inventory, binding, origin, http))
+  use endpoint <- result.try(verify_pins(inventory:, binding:, origin:, http:))
   use names <- result.try(
     discover(endpoint, timeout_ms) |> result.replace_error(TransportFailed),
   )
@@ -284,10 +285,10 @@ pub fn resolve(
 /// Revalidate the Platform session and account pins. The caller must compare
 /// the complete MCP catalog against pinned_actions before listing or dispatching.
 pub fn verify_pins(
-  inventory: Inventory,
-  binding: Binding,
-  origin: McpOrigin,
-  http: Http,
+  inventory inventory: Inventory,
+  binding binding: Binding,
+  origin origin: McpOrigin,
+  http http: Http,
 ) -> Result(Endpoint, Error) {
   let key = inventory.key
   use entry <- result.try(
@@ -296,7 +297,7 @@ pub fn verify_pins(
   )
   let #(current, id) = entry
   use _ <- result.try(require(current == binding, MissingSession))
-  use body <- result.try(get(http, sessions_path <> id, key))
+  use body <- result.try(get(http:, path: sessions_path <> id, key:))
   let expected_url =
     case origin {
       BackendOrigin -> api_origin
@@ -306,22 +307,22 @@ pub fn verify_pins(
     <> id
     <> "/mcp"
   use valid <- result.try(parse(
-    body,
-    session_decoder(binding, id, expected_url),
-    InvalidResponse,
+    body:,
+    decoder: session_decoder(binding:, id:, url: expected_url),
+    error: InvalidResponse,
   ))
   use _ <- result.try(require(valid, SessionMismatch))
   use _ <- result.try(
     list.try_fold(binding.pins, Nil, fn(_, pin) {
       use body <- result.try(get(
-        http,
-        "/api/v3.1/connected_accounts/" <> pin.account,
-        key,
+        http:,
+        path: "/api/v3.1/connected_accounts/" <> pin.account,
+        key:,
       ))
       use valid <- result.try(parse(
-        body,
-        account_decoder(binding.owner, pin),
-        InvalidResponse,
+        body:,
+        decoder: account_decoder(binding.owner, pin),
+        error: InvalidResponse,
       ))
       require(valid, AccountMismatch)
     }),
@@ -345,14 +346,14 @@ pub fn production_http(
 ) -> Result(#(Int, String), Nil)
 
 /// Unpack for the private upstream HTTP transport.
-pub fn credentials(endpoint: Endpoint) -> #(String, List(#(String, String))) {
-  #(endpoint.url, [#("x-api-key", endpoint.key)])
+pub fn endpoint_key(endpoint: Endpoint) -> #(String, String) {
+  #(endpoint.url, endpoint.key)
 }
 
 fn session_decoder(
-  binding: Binding,
-  id: String,
-  url: String,
+  binding binding: Binding,
+  id id: String,
+  url url: String,
 ) -> decode.Decoder(Bool) {
   use actual_id <- decode.field("session_id", decode.string)
   use actual_url <- decode.subfield(["mcp", "url"], decode.string)
@@ -458,8 +459,12 @@ fn row_decoder() -> decode.Decoder(Row) {
   decode.success(Row(profile, revision, id))
 }
 
-fn get(http: Http, path: String, key: String) -> Result(String, Error) {
-  use response <- result.try(request(http, Get, path, key))
+fn get(
+  http http: Http,
+  path path: String,
+  key key: String,
+) -> Result(String, Error) {
+  use response <- result.try(request(http:, method: Get, path:, key:))
   case response {
     #(200, body) -> Ok(body)
     #(status, _) -> Error(UnexpectedStatus(status))
@@ -467,10 +472,10 @@ fn get(http: Http, path: String, key: String) -> Result(String, Error) {
 }
 
 fn request(
-  http: Http,
-  method: Method,
-  path: String,
-  key: String,
+  http http: Http,
+  method method: Method,
+  path path: String,
+  key key: String,
 ) -> Result(#(Int, String), Error) {
   use _ <- result.try(require(token(key, "._-"), InvalidBinding))
   use response <- result.try(
@@ -491,18 +496,16 @@ fn request(
 }
 
 fn parse(
-  body: String,
-  decoder: decode.Decoder(a),
-  error: Error,
+  body body: String,
+  decoder decoder: decode.Decoder(a),
+  error error: Error,
 ) -> Result(a, Error) {
   json.parse(body, decoder) |> result.replace_error(error)
 }
 
 fn require(condition: Bool, error: Error) -> Result(Nil, Error) {
-  case condition {
-    True -> Ok(Nil)
-    False -> Error(error)
-  }
+  use <- bool.guard(when: !condition, return: Error(error))
+  Ok(Nil)
 }
 
 fn actions(pins: List(Pin)) -> List(String) {

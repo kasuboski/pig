@@ -2,6 +2,7 @@
 //// Validate mirrored transport metadata together with its JSON-RPC source fields.
 
 import gleam/bit_array
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{type Decoder}
@@ -108,8 +109,8 @@ fn id_decoder() -> Decoder(RpcId) {
 
 /// Validate the body and its HTTP mirrors together before selecting an operation.
 pub fn decode_request(
-  body: String,
-  headers: List(#(String, String)),
+  body body: String,
+  headers headers: List(#(String, String)),
 ) -> Result(Request, RequestError) {
   use raw <- result.try(result.replace_error(
     read_json(body),
@@ -215,7 +216,7 @@ pub fn decode_request(
   })
   case method {
     "server/discover" -> Ok(Discover(rpc_id))
-    _ -> decode_tool_request(raw, rpc_id, method)
+    _ -> decode_tool_request(raw:, rpc_id:, method:)
   }
 }
 
@@ -230,8 +231,8 @@ pub fn uses_compatibility(headers: List(#(String, String))) -> Bool {
 
 /// Decode an older stateless request without treating modern mirrors as legacy input.
 pub fn decode_compatibility(
-  body: String,
-  headers: List(#(String, String)),
+  body body: String,
+  headers headers: List(#(String, String)),
 ) -> Result(CompatibilityRequest, RequestError) {
   use raw <- result.try(result.replace_error(
     read_json(body),
@@ -261,14 +262,17 @@ pub fn decode_compatibility(
       values(headers, "mcp-method"),
       values(headers, "mcp-name"),
       values(headers, "mcp-session-id"),
-      decode.run(raw, decode.at(["params", "_meta"], object()))
+      option.from_result(decode.run(
+        raw,
+        decode.at(["params", "_meta"], object()),
+      ))
     {
-      [], [], [], Ok(meta) ->
+      [], [], [], Some(meta) ->
         case dict.has_key(meta, "io.modelcontextprotocol/protocolVersion") {
           True -> Error(mismatch)
           False -> Ok(Nil)
         }
-      [], [], [], Error(_) -> Ok(Nil)
+      [], [], [], None -> Ok(Nil)
       _, _, _, _ -> Error(mismatch)
     },
   )
@@ -308,16 +312,16 @@ pub fn decode_compatibility(
     }
     _, ["2025-11-25"] -> {
       use rpc_id <- result.try(option.to_result(id, invalid))
-      result.map(decode_tool_request(raw, rpc_id, method), ToolRequest)
+      result.map(decode_tool_request(raw:, rpc_id:, method:), ToolRequest)
     }
     _, _ -> Error(mismatch)
   }
 }
 
 fn decode_tool_request(
-  raw: Dynamic,
-  rpc_id: RpcId,
-  method: String,
+  raw raw: Dynamic,
+  rpc_id rpc_id: RpcId,
+  method method: String,
 ) -> Result(Request, RequestError) {
   let id = Some(rpc_id)
   let invalid = RequestError(id, InvalidParams)
@@ -374,10 +378,11 @@ fn decoded_name(value: String) -> Result(String, Nil) {
 }
 
 fn plain_name(value: String) -> Result(String, Nil) {
-  case value == string.trim(value) && visible(bit_array.from_string(value)) {
-    True -> Ok(value)
-    False -> Error(Nil)
-  }
+  use <- bool.guard(
+    when: value != string.trim(value) || !visible(bit_array.from_string(value)),
+    return: Error(Nil),
+  )
+  Ok(value)
 }
 
 fn visible(bytes: BitArray) -> Bool {
@@ -412,16 +417,16 @@ fn optional_field(key: String, value: Option(Json)) -> List(#(String, Json)) {
 }
 
 /// Encode a successful JSON-RPC response.
-pub fn encode_result(id: RpcId, result_value: Json) -> Json {
+pub fn encode_result(id id: RpcId, result_value result_value: Json) -> Json {
   message(Some(id), [#("result", result_value)])
 }
 
 /// Encode a JSON-RPC error response, omitting an unavailable ID.
 pub fn encode_error(
-  id: Option(RpcId),
-  code: Int,
-  message: String,
-  data: Option(Json),
+  id id: Option(RpcId),
+  code code: Int,
+  message message: String,
+  data data: Option(Json),
 ) -> Json {
   json.object([
     #("jsonrpc", json.string("2.0")),
@@ -457,11 +462,11 @@ pub fn encode_request_error(failure: RequestError) -> Json {
       )
     _ -> None
   }
-  encode_error(failure.id, code, message, data)
+  encode_error(id: failure.id, code:, message:, data:)
 }
 
-/// Return the standard JSON-RPC code and message for a protocol failure.
-pub fn protocol_error(error: RpcError) -> #(Int, String) {
+// Return the standard JSON-RPC code and message for a protocol failure.
+fn protocol_error(error: RpcError) -> #(Int, String) {
   case error {
     ParseError -> #(-32_700, "Parse error")
     InvalidRequest -> #(-32_600, "Invalid request")
@@ -510,7 +515,10 @@ fn cacheable(fields: List(#(String, Json))) -> Json {
 }
 
 /// Adapt a validated tool result to the caller without forwarding upstream metadata.
-pub fn tool_result(version: Revision, body: String) -> Result(Json, Nil) {
+pub fn tool_result(
+  version version: Revision,
+  body body: String,
+) -> Result(Json, Nil) {
   use fields <- result.try(
     json.parse(body, decode.dict(decode.string, json_decoder()))
     |> result.replace_error(Nil),
@@ -547,7 +555,10 @@ pub fn invalid_arguments_result(version: Revision) -> Json {
 }
 
 /// Encode a profile-scoped list in the caller's revision.
-pub fn tools_result(version: Revision, tools: List(Json)) -> Json {
+pub fn tools_result(
+  version version: Revision,
+  tools tools: List(Json),
+) -> Json {
   let fields = [#("tools", json.preprocessed_array(tools))]
   case version {
     Stateless2026 -> cacheable(fields)

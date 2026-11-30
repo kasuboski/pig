@@ -6,6 +6,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 import logging
 import pig_proxy/codex_credentials
+import pig_proxy/config as proxy_config
 import pig_proxy/mcp/ingress
 import pig_proxy/runtime
 import pig_proxy/server
@@ -38,15 +39,22 @@ fn start(settings: config.Settings) -> Nil {
     True -> Nil
   }
   case ingress.from_env(proxy.bind) {
-    Error(message) -> {
-      io.println_error("subscriptions host configuration error: " <> message)
+    Error(error) -> {
+      io.println_error(
+        "subscriptions host configuration error: "
+        <> ingress.startup_error_message(error),
+      )
       halt(2)
     }
-    Ok(mcp) -> run(proxy, otlp, mcp)
+    Ok(mcp) -> run(proxy:, otlp:, mcp:)
   }
 }
 
-fn run(proxy, otlp, mcp) -> Nil {
+fn run(
+  proxy proxy: proxy_config.ProxyConfig,
+  otlp otlp: Option(config.Otlp),
+  mcp mcp: Option(ingress.Ingress),
+) -> Nil {
   bootstrap()
   let subject = process.new_subject()
   install_signals(fn() { process.send(subject, ShutdownSignal) })
@@ -64,9 +72,12 @@ fn run(proxy, otlp, mcp) -> Nil {
       )
   }
   case server.start_managed_with_mcp(state, mcp) {
-    Error(message) -> {
+    Error(error) -> {
       shutdown(fn() { runtime.stop(state) })
-      io.println("subscriptions host startup failed: " <> message)
+      io.println(
+        "subscriptions host startup failed: "
+        <> server.listener_error_message(error),
+      )
       halt(1)
     }
     Ok(listener) -> {

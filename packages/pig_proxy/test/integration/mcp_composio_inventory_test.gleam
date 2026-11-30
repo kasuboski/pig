@@ -183,7 +183,7 @@ pub fn call_time_checks_are_not_cached_after_rotation_test() {
         },
       )
     let discover = fn(endpoint, _) {
-      assert composio.credentials(endpoint) == #(url, [#("x-api-key", key)])
+      assert composio.endpoint_key(endpoint) == #(url, key)
       Ok([action])
     }
     let assert Ok(_) =

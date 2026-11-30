@@ -58,8 +58,8 @@ type Slots
 
 /// Configure at most 16 sources with two concurrent operations per source.
 pub fn new(
-  policy: policy.Policy,
-  sources: List(Source),
+  policy policy: policy.Policy,
+  sources sources: List(Source),
 ) -> Result(Gateway, ConfigError) {
   let names = list.map(sources, source_name)
   case
@@ -67,7 +67,7 @@ pub fn new(
     || list.contains(names, "")
     || list.length(names) != list.length(list.unique(names))
     || !list.all(policy.profile_names(policy), fn(profile) {
-      valid_profile(policy, profile, sources)
+      valid_profile(policy:, profile:, sources:)
     })
   {
     True -> Error(InvalidSources)
@@ -83,7 +83,7 @@ pub fn new(
 
 /// List the authorized profile's available tools in public-name order.
 /// Each source/binding has an independent share of the discovery budget.
-pub fn catalog(gateway: Gateway, profile: String) -> Catalog {
+pub fn catalog(gateway gateway: Gateway, profile profile: String) -> Catalog {
   let Gateway(policy, _) = gateway
   let routes = policy.authorized_routes(policy, profile)
   let keys = list.unique(list.map(routes, route_key))
@@ -131,12 +131,13 @@ pub fn catalog(gateway: Gateway, profile: String) -> Catalog {
   let #(entries, degraded) =
     list.fold(snapshots, #([], []), fn(acc, snapshot) {
       let #(key, outcome) = snapshot
-      case outcome {
-        Ok(tools) -> #(
+      // Listing reports failed source names, not upstream failure details.
+      case option.from_result(outcome) {
+        Some(tools) -> #(
           list.append(acc.0, list.map(tools, fn(tool) { entry(key, tool) })),
           acc.1,
         )
-        Error(_) -> #(acc.0, [key.source, ..acc.1])
+        None -> #(acc.0, [key.source, ..acc.1])
       }
     })
   let tools =
@@ -164,10 +165,10 @@ pub fn catalog(gateway: Gateway, profile: String) -> Catalog {
 
 /// Authorize before any upstream I/O, then resolve and call the same endpoint.
 pub fn call(
-  gateway: Gateway,
-  profile: String,
-  name: String,
-  arguments: String,
+  gateway gateway: Gateway,
+  profile profile: String,
+  name name: String,
+  arguments arguments: String,
 ) -> Result(String, CallError) {
   let Gateway(policy, _) = gateway
   let authorization = policy.authorize(policy, profile, name)
@@ -226,7 +227,11 @@ fn with_source(
     Invoke -> 30_000
   }
   use <- bounded(slots, timeout)
-  use resolved <- result.try(resolve_endpoint(source, profile, key.binding))
+  use resolved <- result.try(resolve_endpoint(
+    source:,
+    profile:,
+    binding: key.binding,
+  ))
   let #(endpoint, expected) = resolved
   use #(names, tools) <- result.try(upstream.selected_catalog(
     endpoint,
@@ -249,9 +254,9 @@ fn with_source(
 }
 
 fn resolve_endpoint(
-  source: Source,
-  profile: String,
-  binding: String,
+  source source: Source,
+  profile profile: String,
+  binding binding: String,
 ) -> Result(#(Endpoint, Option(List(String))), Failure) {
   case source, binding {
     Ordinary(_, endpoint), "" -> Ok(#(endpoint, None))
@@ -307,9 +312,9 @@ fn bounded(
 ) -> Result(a, Failure)
 
 fn valid_profile(
-  policy: policy.Policy,
-  profile: String,
-  sources: List(Source),
+  policy policy: policy.Policy,
+  profile profile: String,
+  sources sources: List(Source),
 ) -> Bool {
   let routes = policy.authorized_routes(policy, profile)
   let keys = list.unique(list.map(routes, route_key))

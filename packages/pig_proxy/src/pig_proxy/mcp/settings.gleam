@@ -1,6 +1,7 @@
 //// Static MCP configuration and credential resolution.
 
 import envoy
+import gleam/bool
 import gleam/dict
 import gleam/dynamic/decode.{type Decoder}
 import gleam/json
@@ -52,14 +53,17 @@ pub fn upstreams(
 }
 
 /// Match a browser origin against the exact configured allowlist.
-pub fn allows_origin(settings: Settings, origin: String) -> Bool {
+pub fn allows_origin(
+  settings settings: Settings,
+  origin origin: String,
+) -> Bool {
   list.contains(settings.origins, origin)
 }
 
 /// Resolve a bearer token without returning the credential to the caller.
 pub fn authenticate(
-  settings: Settings,
-  token: String,
+  settings settings: Settings,
+  token token: String,
 ) -> Result(#(String, Profile), Nil) {
   use _ <- result.try(require(opaque_token(token)))
   let digest = hash(token)
@@ -72,14 +76,46 @@ pub fn authenticate(
   })
 }
 
+/// Safe startup diagnostics; these never contain configuration or credentials.
+pub type Error {
+  UnreadableConfig
+  InvalidStructure
+  InvalidConfiguration
+  InvalidPolicy
+  InvalidBindingActions
+  InvalidGrant
+  InvalidUpstream
+  InvalidComposio
+  DuplicateCredential
+  InvalidInventory
+}
+
+/// Render a configuration error without exposing secrets.
+pub fn error_message(error: Error) -> String {
+  case error {
+    UnreadableConfig -> "cannot read MCP configuration file"
+    InvalidStructure -> "invalid MCP configuration structure"
+    InvalidConfiguration ->
+      "invalid MCP grants, profiles, routes, sources or origins"
+    InvalidPolicy -> "invalid MCP tool policy"
+    InvalidBindingActions ->
+      "Composio binding actions must match granted routes"
+    InvalidGrant -> "invalid MCP grant profile or missing or invalid secret"
+    InvalidUpstream -> "invalid MCP upstream endpoint or secret"
+    InvalidComposio -> "invalid Composio configuration or project key"
+    DuplicateCredential -> "MCP ingress credentials must be distinct"
+    InvalidInventory -> "cannot initialize Composio session inventory"
+  }
+}
+
 /// Load the optional operator file. An explicitly set invalid path fails startup.
-pub fn from_env() -> Result(Option(Settings), String) {
+pub fn from_env() -> Result(Option(Settings), Error) {
   case envoy.get("PIG_PROXY_MCP_CONFIG") {
-    Error(_) -> Ok(None)
+    Error(Nil) -> Ok(None)
     Ok(path) -> {
       use contents <- result.try(
         simplifile.read(path)
-        |> result.replace_error("cannot read MCP configuration file"),
+        |> result.replace_error(UnreadableConfig),
       )
       result.map(parse(contents, envoy.get), Some)
     }
@@ -119,10 +155,10 @@ type Grant {
 pub fn parse(
   contents: String,
   secret: fn(String) -> Result(String, Nil),
-) -> Result(Settings, String) {
+) -> Result(Settings, Error) {
   use config <- result.try(
     json.parse(contents, file_decoder())
-    |> result.replace_error("invalid MCP configuration structure"),
+    |> result.replace_error(InvalidStructure),
   )
   let ids = list.map(config.grants, fn(grant) { grant.id })
   let source_names = list.map(config.sources, fn(source) { source.0 })
@@ -142,9 +178,7 @@ pub fn parse(
       && list.all(config.profiles, valid_profile)
       && list.all(config.routes, valid_route(_, source_names, config.managed)),
     )
-    |> result.replace_error(
-      "invalid MCP grants, profiles, routes, sources or origins",
-    ),
+    |> result.replace_error(InvalidConfiguration),
   )
   use validated_policy <- result.try(
     policy.validate(
@@ -161,7 +195,7 @@ pub fn parse(
         policy.Profile(profile.name, tools, allowed_bindings)
       }),
     )
-    |> result.replace_error("invalid MCP tool policy"),
+    |> result.replace_error(InvalidPolicy),
   )
   use _ <- result.try(
     require(
@@ -170,9 +204,7 @@ pub fn parse(
         && exact_binding_actions(binding, validated_policy)
       }),
     )
-    |> result.replace_error(
-      "Composio binding actions must match granted routes",
-    ),
+    |> result.replace_error(InvalidBindingActions),
   )
   use grants <- result.try(
     list.try_map(config.grants, fn(grant) {
@@ -183,9 +215,7 @@ pub fn parse(
       use _ <- result.try(require(opaque_token(token)))
       Ok(#(grant.id, entry.0, hash(token)))
     })
-    |> result.replace_error(
-      "invalid MCP grant profile or missing or invalid secret",
-    ),
+    |> result.replace_error(InvalidGrant),
   )
   let digests = list.map(grants, fn(grant) { grant.2 })
   use sources <- result.try(
@@ -206,7 +236,7 @@ pub fn parse(
         }
       }
     })
-    |> result.replace_error("invalid MCP upstream endpoint or secret"),
+    |> result.replace_error(InvalidUpstream),
   )
   use managed <- result.try(
     case config.managed {
@@ -234,20 +264,18 @@ pub fn parse(
         Ok(Some(#(managed, key)))
       }
     }
-    |> result.replace_error("invalid Composio configuration or project key"),
+    |> result.replace_error(InvalidComposio),
   )
-  case list.length(digests) == list.length(list.unique(digests)) {
-    True ->
-      Ok(Settings(config.origins, grants, validated_policy, sources, managed))
-    False -> Error("MCP ingress credentials must be distinct")
-  }
+  use <- bool.guard(
+    when: list.length(digests) != list.length(list.unique(digests)),
+    return: Error(DuplicateCredential),
+  )
+  Ok(Settings(config.origins, grants, validated_policy, sources, managed))
 }
 
 fn require(condition: Bool) -> Result(Nil, Nil) {
-  case condition {
-    True -> Ok(Nil)
-    False -> Error(Nil)
-  }
+  use <- bool.guard(when: !condition, return: Error(Nil))
+  Ok(Nil)
 }
 
 fn distinct_ids(values: List(String)) -> Bool {
@@ -370,7 +398,7 @@ fn managed_decoder() -> Decoder(ManagedConfig) {
   case list.try_map(bindings, fn(binding) { binding }) {
     Ok(bindings) ->
       decode.success(ManagedConfig(source, key_env, inventory, origin, bindings))
-    Error(_) ->
+    Error(Nil) ->
       decode.failure(
         ManagedConfig(source, key_env, inventory, origin, []),
         "valid Composio bindings",
@@ -420,9 +448,9 @@ fn exact_binding_actions(
 }
 
 fn valid_route(
-  route: policy.Route,
-  ordinary: List(String),
-  managed: Option(ManagedConfig),
+  route route: policy.Route,
+  ordinary ordinary: List(String),
+  managed managed: Option(ManagedConfig),
 ) -> Bool {
   case route, managed {
     policy.Ordinary(_, name, source, action), _ ->
@@ -441,9 +469,9 @@ fn valid_route(
 
 /// Reconcile the private inventory and construct the profile-scoped adapter.
 pub fn managed_upstreams(
-  settings: Settings,
-  http: composio.Http,
-) -> Result(List(gateway.Source), String) {
+  settings settings: Settings,
+  http http: composio.Http,
+) -> Result(List(gateway.Source), Error) {
   case settings.managed {
     None -> Ok([])
     Some(#(config, key)) -> {
@@ -455,7 +483,7 @@ pub fn managed_upstreams(
           config.origin,
           http,
         )
-        |> result.replace_error("cannot initialize Composio session inventory"),
+        |> result.replace_error(InvalidInventory),
       )
       Ok([
         gateway.Managed(config.source, fn(profile, id) {
@@ -474,10 +502,10 @@ pub fn managed_upstreams(
             )
             |> result.replace_error(upstream.Unavailable),
           )
-          let assert #(url, [#(header, key)]) = composio.credentials(verified)
+          let #(url, key) = composio.endpoint_key(verified)
           use endpoint <- result.try(upstream.endpoint_with_revision(
             url,
-            upstream.Header(header, key),
+            upstream.Header("x-api-key", key),
             wire.Stateless2025,
           ))
           Ok(gateway.ManagedEndpoint(

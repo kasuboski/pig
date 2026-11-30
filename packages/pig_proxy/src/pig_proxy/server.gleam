@@ -82,17 +82,35 @@ pub opaque type Listener {
 /// Start ingress and retain its supervisor PID so a host can stop listening
 /// before stopping the managed runtime.
 pub fn start_managed(state: ServerState) -> Result(Listener, String) {
-  start_managed_with_mcp(state, None)
+  result.map_error(
+    start_managed_with_mcp(state:, mcp: None),
+    listener_error_message,
+  )
+}
+
+/// Safe diagnostics for listener startup.
+pub type ListenerError {
+  InvalidMcpBind(ingress.StartupError)
+  ListenerStartFailed
+}
+
+/// Render a listener failure for the hosting process.
+pub fn listener_error_message(error: ListenerError) -> String {
+  case error {
+    InvalidMcpBind(error) -> ingress.startup_error_message(error)
+    ListenerStartFailed -> "failed to start HTTP listener"
+  }
 }
 
 /// Start ingress with an optional host-owned MCP dispatcher.
 pub fn start_managed_with_mcp(
-  state: ServerState,
-  mcp: Option(ingress.Ingress),
-) -> Result(Listener, String) {
+  state state: ServerState,
+  mcp mcp: Option(ingress.Ingress),
+) -> Result(Listener, ListenerError) {
   use _ <- result.try(case mcp {
     None -> Ok(Nil)
-    Some(_) -> ingress.validate_bind(state.config.bind)
+    Some(_) ->
+      result.map_error(ingress.validate_bind(state.config.bind), InvalidMcpBind)
   })
   logging.configure()
   hackney.ensure_started()
@@ -119,7 +137,7 @@ pub fn start_managed_with_mcp(
       )
       Ok(Listener(started.pid))
     }
-    Error(_) -> Error("failed to start HTTP listener")
+    Error(_) -> Error(ListenerStartFailed)
   }
 }
 

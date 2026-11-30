@@ -1,6 +1,7 @@
 //// Authenticated, stateless HTTP ingress for the MCP gateway.
 
 import gleam/bit_array
+import gleam/bool
 import gleam/bytes_tree
 import gleam/dynamic/decode
 import gleam/http
@@ -47,21 +48,37 @@ pub fn new(
   Ingress(settings, dispatch)
 }
 
+/// Safe diagnostics for constructing the MCP ingress.
+pub type StartupError {
+  Configuration(settings.Error)
+  NonLoopbackBind
+  InvalidEndpoint
+  InvalidGatewaySources
+}
+
+/// Render an ingress startup error without exposing secrets.
+pub fn startup_error_message(error: StartupError) -> String {
+  case error {
+    Configuration(error) -> settings.error_message(error)
+    NonLoopbackBind ->
+      "MCP requires a loopback listener behind the trusted TLS reverse proxy"
+    InvalidEndpoint -> "invalid MCP upstream endpoint"
+    InvalidGatewaySources -> "invalid MCP gateway sources"
+  }
+}
+
 /// Require a loopback listener when ingress relies on the trusted TLS edge.
-pub fn validate_bind(bind: String) -> Result(Nil, String) {
+pub fn validate_bind(bind: String) -> Result(Nil, StartupError) {
   case bind {
     "127.0.0.1" -> Ok(Nil)
-    _ ->
-      Error(
-        "MCP requires a loopback listener behind the trusted TLS reverse proxy",
-      )
+    _ -> Error(NonLoopbackBind)
   }
 }
 
 /// Handle a request already routed to the exact /mcp path.
 pub fn handle(
-  ingress: Ingress,
-  req: request.Request(mist.Connection),
+  ingress ingress: Ingress,
+  req req: request.Request(mist.Connection),
 ) -> response.Response(mist.ResponseData) {
   let rendered =
     serve(ingress, req.method, req.headers, fn(limit) {
@@ -244,10 +261,8 @@ fn single_header(
 }
 
 fn require(condition: Bool, status: Int) -> Result(Nil, Int) {
-  case condition {
-    True -> Ok(Nil)
-    False -> Error(status)
-  }
+  use <- bool.guard(when: !condition, return: Error(status))
+  Ok(Nil)
 }
 
 fn base_response(status: Int) -> response.Response(String) {
@@ -288,8 +303,11 @@ fn accepts_post(headers: List(#(String, String))) -> Bool {
 }
 
 /// Load the optional operator configuration and construct its adapters.
-pub fn from_env(bind: String) -> Result(Option(Ingress), String) {
-  use configured <- result.try(settings.from_env())
+pub fn from_env(bind: String) -> Result(Option(Ingress), StartupError) {
+  use configured <- result.try(result.map_error(
+    settings.from_env(),
+    Configuration,
+  ))
   case configured {
     None -> Ok(None)
     Some(configured) -> {
@@ -300,7 +318,9 @@ pub fn from_env(bind: String) -> Result(Option(Ingress), String) {
 }
 
 /// Pair validated static configuration with the upstream gateway.
-pub fn with_gateway(configured: settings.Settings) -> Result(Ingress, String) {
+pub fn with_gateway(
+  configured: settings.Settings,
+) -> Result(Ingress, StartupError) {
   use sources <- result.try(
     list.try_map(settings.upstreams(configured), fn(source) {
       let #(name, url, bearer) = source
@@ -310,15 +330,15 @@ pub fn with_gateway(configured: settings.Settings) -> Result(Ingress, String) {
       }
       result.map(upstream.endpoint(url, credential), gateway.Ordinary(name, _))
     })
-    |> result.replace_error("invalid MCP upstream endpoint"),
+    |> result.replace_error(InvalidEndpoint),
   )
-  use managed <- result.try(settings.managed_upstreams(
-    configured,
-    composio.production_http,
-  ))
+  use managed <- result.try(
+    settings.managed_upstreams(configured, composio.production_http)
+    |> result.map_error(Configuration),
+  )
   use gateway <- result.try(
     gateway.new(settings.tool_policy(configured), list.append(sources, managed))
-    |> result.replace_error("invalid MCP gateway sources"),
+    |> result.replace_error(InvalidGatewaySources),
   )
   Ok(new(configured, fn(call) { dispatch(gateway, call) }))
 }
@@ -327,11 +347,13 @@ fn dispatch(gateway: gateway.Gateway, call: Call) -> Reply {
   let profile = call.profile.name
   case call.request {
     wire.Discover(id) -> success(id, wire.discover_result())
-    wire.ToolsList(id, Some(_)) -> rpc_error(id, -32_602, "Invalid cursor")
+    wire.ToolsList(id, Some(_)) ->
+      rpc_error(id:, code: -32_602, message: "Invalid cursor")
     wire.ToolsList(id, None) -> {
       let gateway.Catalog(tools, _) = gateway.catalog(gateway, profile)
       case list.try_map(tools, encode_tool) {
-        Error(_) -> rpc_error(id, -32_603, "Tool catalog unavailable")
+        Error(Nil) ->
+          rpc_error(id:, code: -32_603, message: "Tool catalog unavailable")
         Ok(tools) -> success(id, wire.tools_result(call.revision, tools))
       }
     }
@@ -340,14 +362,17 @@ fn dispatch(gateway: gateway.Gateway, call: Call) -> Reply {
         Ok(body) ->
           case wire.tool_result(call.revision, body) {
             Ok(value) -> success(id, value)
-            Error(_) -> rpc_error(id, -32_603, "Tool outcome unknown")
+            Error(Nil) ->
+              rpc_error(id:, code: -32_603, message: "Tool outcome unknown")
           }
-        Error(gateway.Denied) -> rpc_error(id, -32_602, "Unknown tool")
+        Error(gateway.Denied) ->
+          rpc_error(id:, code: -32_602, message: "Unknown tool")
         Error(gateway.Upstream(upstream.InvalidArguments)) ->
           success(id, wire.invalid_arguments_result(call.revision))
         Error(gateway.Upstream(upstream.OutcomeUnknown)) ->
-          rpc_error(id, -32_603, "Tool outcome unknown")
-        Error(gateway.Upstream(_)) -> rpc_error(id, -32_603, "Tool unavailable")
+          rpc_error(id:, code: -32_603, message: "Tool outcome unknown")
+        Error(gateway.Upstream(_)) ->
+          rpc_error(id:, code: -32_603, message: "Tool unavailable")
       }
   }
 }
@@ -381,6 +406,10 @@ fn success(id: wire.RpcId, value: json.Json) -> Reply {
   Json(200, wire.encode_result(id, value))
 }
 
-fn rpc_error(id: wire.RpcId, code: Int, message: String) -> Reply {
+fn rpc_error(
+  id id: wire.RpcId,
+  code code: Int,
+  message message: String,
+) -> Reply {
   Json(200, wire.encode_error(Some(id), code, message, None))
 }

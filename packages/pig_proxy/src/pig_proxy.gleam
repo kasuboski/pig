@@ -36,14 +36,14 @@ import pig_proxy/server
 pub fn main() -> Nil {
   let proxy = config.from_env()
   case ingress.from_env(proxy.bind) {
-    Error(message) -> startup_error(message)
+    Error(error) -> startup_error(ingress.startup_error_message(error))
     Ok(mcp) -> {
       let state = runtime.start(proxy)
       case server.start_managed_with_mcp(state, mcp) {
         Ok(_) -> process.sleep_forever()
-        Error(message) -> {
+        Error(error) -> {
           runtime.stop(state)
-          startup_error(message)
+          startup_error(server.listener_error_message(error))
         }
       }
     }

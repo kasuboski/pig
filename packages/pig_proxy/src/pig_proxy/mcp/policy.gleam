@@ -1,5 +1,6 @@
 //// Profile-scoped MCP route and catalog policy.
 
+import gleam/bool
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -39,8 +40,8 @@ pub opaque type Policy {
 }
 
 pub fn validate(
-  routes: List(Route),
-  profiles: List(Profile),
+  routes routes: List(Route),
+  profiles profiles: List(Profile),
 ) -> Result(Policy, PolicyError) {
   let profile_names =
     list.map(profiles, fn(p) {
@@ -96,75 +97,78 @@ fn validate_routes(
         list.any(rest, fn(other) {
           route_profile(other) == profile && route_name(other) == name
         })
-      let profile_record =
-        list.find(profiles, fn(p) {
-          let Profile(n, _, _) = p
-          n == profile
-        })
-      case duplicate {
-        True -> Error(DuplicateName(name))
-        False ->
-          case profile_record {
-            Error(_) -> Error(InvalidReference(name))
-            Ok(Profile(_, _, bindings)) ->
-              case route {
-                Pinned(_, _, _, _, binding) ->
-                  case binding == "" || !list.contains(bindings, binding) {
-                    True -> Error(InvalidReference(name))
-                    False -> validate_routes(rest, profiles)
-                  }
-                Ordinary(_, _, _, _) -> validate_routes(rest, profiles)
-              }
-          }
-      }
+      use <- bool.guard(when: duplicate, return: Error(DuplicateName(name)))
+      use Profile(_, _, bindings) <- result.try(find_profile(
+        profiles:,
+        profile:,
+        name:,
+      ))
+      use _ <- result.try(check_binding(route, bindings))
+      validate_routes(rest, profiles)
     }
   }
 }
 
 pub fn authorize(
-  policy: Policy,
-  profile: String,
-  name: String,
+  policy policy: Policy,
+  profile profile: String,
+  name name: String,
 ) -> Result(Route, PolicyError) {
   let Policy(routes, profiles) = policy
-  case
-    list.find(profiles, fn(p) {
-      let Profile(n, _, _) = p
-      n == profile
+  use Profile(_, allowed, bindings) <- result.try(find_profile(
+    profiles:,
+    profile:,
+    name:,
+  ))
+  use <- bool.guard(
+    when: !list.contains(allowed, name),
+    return: Error(InvalidReference(name)),
+  )
+  use route <- result.try(
+    list.find(routes, fn(route) {
+      route_profile(route) == profile && route_name(route) == name
     })
-  {
-    Error(_) -> Error(InvalidReference(name))
-    Ok(Profile(_, allowed, bindings)) ->
-      case list.contains(allowed, name) {
-        False -> Error(InvalidReference(name))
-        True ->
-          case
-            list.find(routes, fn(r) {
-              route_profile(r) == profile && route_name(r) == name
-            })
-          {
-            Error(_) -> Error(InvalidReference(name))
-            Ok(r) ->
-              case r {
-                Pinned(_, _, _, _, b) ->
-                  case list.contains(bindings, b) {
-                    True -> Ok(r)
-                    False -> Error(InvalidReference(name))
-                  }
-                _ -> Ok(r)
-              }
-          }
-      }
+    |> result.replace_error(InvalidReference(name)),
+  )
+  use _ <- result.try(check_binding(route, bindings))
+  Ok(route)
+}
+
+fn find_profile(
+  profiles profiles: List(Profile),
+  profile profile: String,
+  name name: String,
+) -> Result(Profile, PolicyError) {
+  list.find(profiles, fn(candidate) {
+    let Profile(n, _, _) = candidate
+    n == profile
+  })
+  |> result.replace_error(InvalidReference(name))
+}
+
+fn check_binding(
+  route: Route,
+  bindings: List(String),
+) -> Result(Nil, PolicyError) {
+  case route {
+    Ordinary(_, _, _, _) -> Ok(Nil)
+    Pinned(_, name, _, _, binding) -> {
+      use <- bool.guard(
+        when: binding == "" || !list.contains(bindings, binding),
+        return: Error(InvalidReference(name)),
+      )
+      Ok(Nil)
+    }
   }
 }
 
 pub fn resolve_call(
-  policy: Policy,
-  profile: String,
-  name: String,
-  tools: List(#(String, String, Tool)),
+  policy policy: Policy,
+  profile profile: String,
+  name name: String,
+  tools tools: List(#(String, String, Tool)),
 ) -> Result(#(Route, Tool), PolicyError) {
-  use route <- result.try(authorize(policy, profile, name))
+  use route <- result.try(authorize(policy:, profile:, name:))
   case exact_tool(route, tools) {
     Some(tool) -> Ok(#(route, tool))
     None -> Error(InvalidReference(name))
@@ -189,18 +193,25 @@ fn exact_tool(
 }
 
 pub fn visible(
-  policy: Policy,
-  profile: String,
-  tools: List(#(String, String, Tool)),
+  policy policy: Policy,
+  profile profile: String,
+  tools tools: List(#(String, String, Tool)),
 ) -> List(Tool) {
   let Policy(routes, _) = policy
   list.fold(
     list.filter(routes, fn(route) { route_profile(route) == profile }),
     [],
     fn(acc, route) {
-      case resolve_call(policy, profile, route_name(route), tools) {
-        Error(_) -> acc
-        Ok(#(authorized_route, Tool(_, description, schema))) -> [
+      case
+        option.from_result(resolve_call(
+          policy:,
+          profile:,
+          name: route_name(route),
+          tools:,
+        ))
+      {
+        None -> acc
+        Some(#(authorized_route, Tool(_, description, schema))) -> [
           Tool(route_name(authorized_route), description, schema),
           ..acc
         ]
@@ -250,11 +261,14 @@ fn route_binding(r: Route) -> String {
 }
 
 /// Return the exact routes granted to the profile for source discovery.
-pub fn authorized_routes(policy: Policy, profile: String) -> List(Route) {
+pub fn authorized_routes(
+  policy policy: Policy,
+  profile profile: String,
+) -> List(Route) {
   let Policy(routes, _) = policy
   list.filter(routes, fn(route) {
     route_profile(route) == profile
-    && authorize(policy, profile, route_name(route)) == Ok(route)
+    && authorize(policy:, profile:, name: route_name(route)) == Ok(route)
   })
 }
 
