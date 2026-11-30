@@ -34,8 +34,7 @@ pub type OtlpProtocol {
 /// Parse settings from an injectable lookup; errors name variables but never values.
 pub fn parse(lookup: fn(String) -> Option(String)) -> Result(Settings, String) {
   use chatgpt <- result.try(csv(lookup, "PIG_CHATGPT_MODELS"))
-  use zai <- result.try(csv(lookup, "PIG_ZAI_MODELS"))
-  use zai_key <- result.try(required(lookup, "ZAI_API_KEY"))
+  use #(zai_targets, zai_routes) <- result.try(zai_config(lookup))
   use port <- result.try(port(lookup))
   use bind <- result.try(bind(lookup))
   use capture <- result.try(boolean(
@@ -86,11 +85,6 @@ pub fn parse(lookup: fn(String) -> Option(String)) -> Result(Settings, String) {
     "PIG_CHATGPT_BASE_URL",
     "https://chatgpt.com/backend-api/codex",
   ))
-  use zai_base <- result.try(url(
-    lookup,
-    "PIG_ZAI_BASE_URL",
-    "https://api.z.ai/api/coding/paas/v4",
-  ))
   use catalog_url <- result.try(url(
     lookup,
     "PIG_PROXY_MODELS_DEV_URL",
@@ -99,21 +93,13 @@ pub fn parse(lookup: fn(String) -> Option(String)) -> Result(Settings, String) {
   let codex =
     proxy_config.codex_target("chatgpt", codex_base)
     |> proxy_config.with_provider("openai")
-  let z =
-    proxy_config.openai_target("zai", zai_base, zai_key)
-    |> proxy_config.with_api(pig_otel.ChatCompletions)
-    |> proxy_config.with_provider("zai")
   let routes =
     list.map(chatgpt, fn(model) {
       proxy_config.model_route(pig_otel.Responses, model, "chatgpt")
     })
-    |> list.append(
-      list.map(zai, fn(model) {
-        proxy_config.model_route(pig_otel.ChatCompletions, model, "zai")
-      }),
-    )
+    |> list.append(zai_routes)
   let proxy =
-    proxy_config.new([codex, z])
+    proxy_config.new([codex, ..zai_targets])
     |> proxy_config.with_routes(routes)
     |> proxy_config.with_bind(bind)
     |> proxy_config.with_port(port)
@@ -121,6 +107,35 @@ pub fn parse(lookup: fn(String) -> Option(String)) -> Result(Settings, String) {
     |> proxy_config.with_codex_seed_token(codex_token)
     |> proxy_config.with_tracing(policy)
   Ok(Settings(proxy:, otlp:))
+}
+
+fn zai_config(
+  lookup: fn(String) -> Option(String),
+) -> Result(
+  #(List(proxy_config.UpstreamTarget), List(proxy_config.ModelRoute)),
+  String,
+) {
+  case lookup("PIG_ZAI_MODELS") |> option.map(string_trim) {
+    None | Some("") -> Ok(#([], []))
+    Some(_) -> {
+      use models <- result.try(csv(lookup, "PIG_ZAI_MODELS"))
+      use key <- result.try(required(lookup, "ZAI_API_KEY"))
+      use base <- result.try(url(
+        lookup,
+        "PIG_ZAI_BASE_URL",
+        "https://api.z.ai/api/coding/paas/v4",
+      ))
+      let target =
+        proxy_config.openai_target("zai", base, key)
+        |> proxy_config.with_api(pig_otel.ChatCompletions)
+        |> proxy_config.with_provider("zai")
+      let routes =
+        list.map(models, fn(model) {
+          proxy_config.model_route(pig_otel.ChatCompletions, model, "zai")
+        })
+      Ok(#([target], routes))
+    }
+  }
 }
 
 /// Read the environment at the IO edge, then delegate to the pure parser.
