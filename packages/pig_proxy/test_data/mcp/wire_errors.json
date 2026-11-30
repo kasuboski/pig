@@ -1,0 +1,97 @@
+[
+  {
+    "body": "{",
+    "method": "tools/list",
+    "version": "2026-07-28",
+    "response": {
+      "jsonrpc": "2.0",
+      "error": {
+        "code": -32700,
+        "message": "Parse error"
+      }
+    }
+  },
+  {
+    "body": "[]",
+    "method": "tools/list",
+    "version": "2026-07-28",
+    "response": {
+      "jsonrpc": "2.0",
+      "error": {
+        "code": -32600,
+        "message": "Invalid request"
+      }
+    }
+  },
+  {
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
+    "method": "initialize",
+    "version": "2026-07-28",
+    "response": {
+      "jsonrpc": "2.0",
+      "error": {
+        "code": -32601,
+        "message": "Method not found"
+      },
+      "id": 1
+    }
+  },
+  {
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{}}}",
+    "method": "tools/list",
+    "version": "2026-07-28",
+    "response": {
+      "jsonrpc": "2.0",
+      "error": {
+        "code": -32602,
+        "message": "Invalid params"
+      },
+      "id": 1
+    }
+  },
+  {
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
+    "method": "tools/call",
+    "version": "2026-07-28",
+    "response": {
+      "jsonrpc": "2.0",
+      "error": {
+        "code": -32020,
+        "message": "Header mismatch"
+      },
+      "id": 1
+    }
+  },
+  {
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
+    "method": "server/discover",
+    "version": "2025-11-25",
+    "response": {
+      "jsonrpc": "2.0",
+      "error": {
+        "code": -32020,
+        "message": "Header mismatch"
+      },
+      "id": 1
+    }
+  },
+  {
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2025-11-25\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
+    "method": "server/discover",
+    "version": "2025-11-25",
+    "response": {
+      "jsonrpc": "2.0",
+      "error": {
+        "code": -32022,
+        "message": "Unsupported protocol version",
+        "data": {
+          "supported": [
+            "2026-07-28"
+          ],
+          "requested": "2025-11-25"
+        }
+      },
+      "id": 1
+    }
+  }
+]

@@ -1,0 +1,29 @@
+{
+  "origins": [],
+  "grants": [
+    {"id":"work-client","profile":"work","secret_env":"FIXTURE_WORK"},
+    {"id":"personal-client","profile":"personal","secret_env":"FIXTURE_PERSONAL"}
+  ],
+  "profiles": [
+    {"name":"work","body_bytes":8192,"tools":["issue.read","docs.read"]},
+    {"name":"personal","body_bytes":8192,"tools":["issue.read"]}
+  ],
+  "sources": [
+    {"name":"docs","url":"https://docs.example.test/mcp","bearer_env":null}
+  ],
+  "routes": [
+    {"profile":"work","name":"issue.read","source":"integrations","upstream_name":"GITHUB_GET_AN_ISSUE","binding":"work-pin"},
+    {"profile":"personal","name":"issue.read","source":"integrations","upstream_name":"GITHUB_GET_AN_ISSUE","binding":"personal-pin"},
+    {"profile":"work","name":"docs.read","source":"docs","upstream_name":"read_exact"}
+  ],
+  "composio": {
+    "source":"integrations",
+    "key_env":"FIXTURE_PROJECT",
+    "inventory":"INVENTORY_PATH",
+    "origin":"app",
+    "bindings":[
+      {"id":"work-pin","profile":"work","revision":"2","owner":"workspace:user","pins":[{"toolkit":"github","account":"ca_fixture","actions":["GITHUB_GET_AN_ISSUE"]}]},
+      {"id":"personal-pin","profile":"personal","revision":"2","owner":"personal:user","pins":[{"toolkit":"github","account":"ca_personal","actions":["GITHUB_GET_AN_ISSUE"]}]}
+    ]
+  }
+}

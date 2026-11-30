@@ -1,0 +1,12 @@
+[
+  {"headers": [], "status": 403, "profile": null},
+  {"headers": [["x-pig-mcp-transport","https"]], "status": 401, "profile": null},
+  {"headers": [["x-pig-mcp-transport","https"],["authorization","Bearer missing"]], "status": 401, "profile": null},
+  {"headers": [["x-pig-mcp-transport","https"],["authorization","WORK"],["Authorization","PERSONAL"]], "status": 401, "profile": null},
+  {"headers": [["x-pig-mcp-transport","https"],["authorization","WORK"],["origin","https://client.example"],["Origin","https://client.example"]], "status": 400, "profile": null},
+  {"headers": [["x-pig-mcp-transport","https"],["authorization","WORK"],["origin","https://evil.example"]], "status": 403, "profile": null},
+  {"headers": [["x-pig-mcp-transport","https"],["authorization","WORK"],["transfer-encoding","chunked"]], "status": 400, "profile": null},
+  {"headers": [["x-pig-mcp-transport","https"],["authorization","PERSONAL"]], "status": 413, "profile": null},
+  {"headers": [["x-pig-mcp-transport","https"],["authorization","WORK"],["mcp-session-id","arbitrary"]], "status": 200, "profile": "work"},
+  {"headers": [["x-pig-mcp-transport","https"],["authorization","WORK"],["origin","https://client.example"]], "status": 200, "profile": "work"}
+]

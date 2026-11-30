@@ -1,0 +1,15 @@
+{
+  "origins": ["https://client.example"],
+  "grants": [
+    {"id": "work-client", "profile": "work", "secret_env": "WORK_TOKEN"},
+    {"id": "personal-client", "profile": "personal", "secret_env": "PERSONAL_TOKEN"}
+  ],
+  "profiles": [
+    {"name": "work", "body_bytes": 1024, "tools": ["docs.search"]},
+    {"name": "personal", "body_bytes": 2, "tools": []}
+  ],
+  "sources": [{"name": "docs", "url": "https://docs.example/mcp", "bearer_env": null}],
+  "routes": [
+    {"profile": "work", "name": "docs.search", "source": "docs", "upstream_name": "search"}
+  ]
+}
