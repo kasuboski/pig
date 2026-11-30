@@ -23,9 +23,10 @@ export ZAI_API_KEY="..."
 mise run run-subscriptions
 ```
 
-Required variables are `PIG_CHATGPT_MODELS`, `PIG_ZAI_MODELS`, and
-`ZAI_API_KEY`. Model lists are trimmed, non-empty, exact names; duplicate names
-are rejected. ChatGPT routes use provider `openai`, API `Responses`, target
+`PIG_CHATGPT_MODELS` is required. Leave `PIG_ZAI_MODELS` unset or empty to
+serve only ChatGPT. Set `ZAI_API_KEY` when enabling Z.ai models. Model lists
+use exact upstream IDs and reject duplicate entries. ChatGPT routes use
+provider `openai`, API `Responses`, target
 `chatgpt`, and default base URL
 `https://chatgpt.com/backend-api/codex`. z.ai routes use provider `zai`, API
 `ChatCompletions`, target `zai`, and default base URL
@@ -52,7 +53,7 @@ From the repository root:
 cd packages/pig_proxy/examples/subscriptions
 cp .env.example .env
 chmod 600 .env
-# Edit .env with exact model IDs, ZAI_API_KEY, and optional Latitude settings.
+# Edit .env with exact model IDs and any optional Z.ai or Latitude settings.
 docker compose build
 # Preferred: follow the device-login URL/code; credentials stay in a named volume.
 docker compose run --rm subscriptions login

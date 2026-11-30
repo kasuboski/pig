@@ -253,7 +253,7 @@ verify_race_span(#{scope := Scope, version := Version, schema := Schema,
                    trace_id := Trace, span_id := Id, start := Start, 'end' := End,
                    events := Events, links := Links, attributes := Attrs}) ->
     <<"pig_proxy">> = Scope,
-    <<"0.2.0">> = Version,
+    <<"0.3.0">> = Version,
     <<>> = Schema,
     32 = byte_size(Trace),
     16 = byte_size(Id),

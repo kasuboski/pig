@@ -434,7 +434,7 @@ content_private_values(Group) ->
                         trace_id := Trace, span_id := Id, start := Start, 'end' := End,
                         status := Status, events := Events, links := Links, attributes := Attrs}) ->
         <<"pig_proxy">> = Scope,
-        <<"0.2.0">> = Version,
+        <<"0.3.0">> = Version,
         <<>> = Schema,
         32 = byte_size(Trace),
         16 = byte_size(Id),
@@ -564,7 +564,7 @@ valid_span(#{trace_id := Trace, span_id := Id, start := Start, 'end' := End,
     [] = Links,
     case Scope of
         <<"pig">> -> <<"0.6.0">> = Version;
-        <<"pig_proxy">> -> <<"0.2.0">> = Version
+        <<"pig_proxy">> -> <<"0.3.0">> = Version
     end,
     Forbidden = [<<"gen_ai.input.messages">>, <<"gen_ai.output.messages">>,
                  <<"gen_ai.system_instructions">>, <<"gen_ai.tool.call.arguments">>,

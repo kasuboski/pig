@@ -84,7 +84,7 @@ pub fn required_variables_and_trimmed_models_test() {
 }
 
 pub fn required_inputs_missing_test() {
-  list.each(["PIG_CHATGPT_MODELS", "PIG_ZAI_MODELS", "ZAI_API_KEY"], fn(key) {
+  list.each(["PIG_CHATGPT_MODELS", "ZAI_API_KEY"], fn(key) {
     let env =
       list.filter(valid(), fn(entry) {
         let #(name, _) = entry
@@ -92,6 +92,21 @@ pub fn required_inputs_missing_test() {
       })
     let assert Error(error) = check_config(env)
     should.equal(string.contains(error, key), True)
+  })
+}
+
+pub fn chatgpt_only_when_zai_model_list_is_missing_or_blank_test() {
+  list.each([[], [#("PIG_ZAI_MODELS", "  ")]], fn(zai_env) {
+    let assert Ok(settings) =
+      check_config([#("PIG_CHATGPT_MODELS", "gpt-5-codex"), ..zai_env])
+    let proxy_config.ProxyConfig(targets:, routing:, ..) = settings.proxy
+    should.equal(list.length(targets), 1)
+    should.equal(
+      routing,
+      proxy_config.StrictRoutes([
+        proxy_config.model_route(pig_otel.Responses, "gpt-5-codex", "chatgpt"),
+      ]),
+    )
   })
 }
 
