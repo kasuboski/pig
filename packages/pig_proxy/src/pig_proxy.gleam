@@ -25,14 +25,35 @@
 ////   ```
 
 import gleam/erlang/process
+import gleam/io
 import pig_proxy/config
+import pig_proxy/mcp/ingress
 import pig_proxy/runtime
 import pig_proxy/server
 
 /// Entry point: load config from the environment, bring up the proxy
 /// runtime (actors + supervision), serve, and block forever.
 pub fn main() -> Nil {
-  let state = runtime.start(config.from_env())
-  server.start(state)
-  process.sleep_forever()
+  let proxy = config.from_env()
+  case ingress.from_env(proxy.bind) {
+    Error(message) -> startup_error(message)
+    Ok(mcp) -> {
+      let state = runtime.start(proxy)
+      case server.start_managed_with_mcp(state, mcp) {
+        Ok(_) -> process.sleep_forever()
+        Error(message) -> {
+          runtime.stop(state)
+          startup_error(message)
+        }
+      }
+    }
+  }
 }
+
+fn startup_error(message: String) -> Nil {
+  io.println_error("pig_proxy startup failed: " <> message)
+  halt(1)
+}
+
+@external(erlang, "erlang", "halt")
+fn halt(status: Int) -> Nil

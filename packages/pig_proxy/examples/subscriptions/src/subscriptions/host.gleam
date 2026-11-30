@@ -6,6 +6,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 import logging
 import pig_proxy/codex_credentials
+import pig_proxy/mcp/ingress
 import pig_proxy/runtime
 import pig_proxy/server
 import subscriptions/config
@@ -36,6 +37,16 @@ fn start(settings: config.Settings) -> Nil {
     }
     True -> Nil
   }
+  case ingress.from_env(proxy.bind) {
+    Error(message) -> {
+      io.println_error("subscriptions host configuration error: " <> message)
+      halt(2)
+    }
+    Ok(mcp) -> run(proxy, otlp, mcp)
+  }
+}
+
+fn run(proxy, otlp, mcp) -> Nil {
   bootstrap()
   let subject = process.new_subject()
   install_signals(fn() { process.send(subject, ShutdownSignal) })
@@ -52,7 +63,7 @@ fn start(settings: config.Settings) -> Nil {
         "model pricing catalog unavailable after 5000ms; starting without pricing until a refresh succeeds",
       )
   }
-  case server.start_managed(state) {
+  case server.start_managed_with_mcp(state, mcp) {
     Error(message) -> {
       shutdown(fn() { runtime.stop(state) })
       io.println("subscriptions host startup failed: " <> message)

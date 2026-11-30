@@ -539,3 +539,148 @@ mise run test
 ## License
 
 Apache-2.0
+
+## Optional MCP ingress
+
+Set `PIG_PROXY_MCP_CONFIG` to an operator-owned JSON file and restart the
+standalone CLI or subscriptions host. An unset variable keeps `/mcp` disabled.
+An unreadable or invalid file prevents startup. For example:
+
+```json
+{
+  "origins": [],
+  "grants": [{"id":"docs-client","profile":"docs","secret_env":"PIG_MCP_DOCS_CLIENT"}],
+  "profiles": [{"name":"docs","body_bytes":262144,"tools":["docs.search"]}],
+  "sources": [{"name":"docs","url":"https://docs.example/mcp","bearer_env":null}],
+  "routes": [{"profile":"docs","name":"docs.search","source":"docs","upstream_name":"search"}]
+}
+```
+
+Generate an independent random, base64url-style token for each grant and place
+it in the named environment variable. Use a separate token from any inference
+or upstream credentials. Set `bearer_env` to the name of a server-side
+upstream secret for authenticated upstreams. Profiles allow exact tool names
+with a maximum of 100 entries and an ingress body limit of at most 256 KiB.
+Use exact HTTPS origins for clients that send an `Origin` header. Restart to
+apply a grant revocation, rotation, or policy change.
+
+### TLS reverse proxy contract
+
+MCP requires Pig Proxy to bind to `127.0.0.1`. Run the TLS reverse proxy on
+the same host or in the same network namespace, with only trusted processes
+able to reach Pig's backend listener. Publish only the reverse proxy.
+
+- Accept `/mcp` over HTTPS. Remove every incoming
+  `X-Pig-MCP-Transport` header and set exactly one to `https` on that route
+  after TLS termination. The marker attests to the edge policy and depends on
+  the backend listener being private.
+- Reject repeated `Authorization`, `Origin`, `Content-Type`,
+  `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` fields before your HTTP stack
+  collapses them. Mist can collapse repeated header names before Pig receives
+  them. Reject ambiguous body framing, including repeated Content-Length and
+  simultaneous Content-Length and Transfer-Encoding.
+- Limit request bodies to 256 KiB and forward POST with one accurate
+  Content-Length and no Transfer-Encoding. Set header and body timeouts.
+  Keep bearer credentials, request bodies, and upstream secrets off access logs.
+
+| MCP leg | Revision | Methods and responses |
+|---|---|---|
+| Client → `/mcp` | `2026-07-28`, `2025-11-25` | JSON; modern requests are independent, older clients use stateless Streamable HTTP initialization |
+| Pig → ordinary MCP endpoint | `2026-07-28` | Discover tools capability, list, and call once |
+| Pig → managed Composio Tool Router | `2025-11-25` | Initialize and acknowledge, list the exact pinned catalog, and call once |
+
+For `2026-07-28`, each POST sends `Content-Type: application/json`, `Accept: application/json, text/event-stream`, `MCP-Protocol-Version` and `Mcp-Method`; calls also mirror the tool name in `Mcp-Name`. `params._meta` carries `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`. Client discovery is optional. Pig does not advertise parameter routing headers to callers. For a `2026-07-28` upstream tool with `x-mcp-header`, Pig derives `Mcp-Param-*` values from validated call arguments, not caller headers. Invalid annotations exclude the tool from the exposed catalog.
+
+For `2025-11-25`, clients may omit the version header on `initialize` and must send `MCP-Protocol-Version: 2025-11-25` on subsequent requests, including `notifications/initialized`. Pig does not allocate transport sessions. As a client, it requires the configured revision and rejects an upstream that issues an MCP session ID. Neither path automatically downgrades or retries a tool call. Upstream responses can be JSON or request-scoped SSE; standalone streams are not supported, and authenticated GET and DELETE return 405. Discovery, handshake and catalog reads share the cumulative byte budget.
+
+Pig's outbound client completed authenticated TLS, the `2025-11-25` handshake, and `tools/list` against a disposable hosted Composio session. That run returned exactly the requested action but used no connected-account pin and did not execute any tools. Earlier hosted probes rejected `2026-07-28`. Deployed Hermes and account isolation remain unverified; complete the activation gates below before enabling managed work bindings. Composio Platform sessions are operator-owned account/action bindings, not MCP transport sessions.
+
+### Managed Composio sessions
+
+One Composio project can coexist with ordinary HTTPS sources in the same
+configuration. Add a top-level `composio` object. Use a separate project key
+in the environment and a distinct Composio owner for each account boundary.
+
+```json
+{
+  "source": "integrations",
+  "key_env": "PIG_MCP_COMPOSIO_KEY",
+  "inventory": "/var/lib/pig/composio-sessions.json",
+  "origin": "backend",
+  "bindings": [
+    {
+      "profile": "work",
+      "id": "work-github",
+      "revision": "1",
+      "owner": "workspace:user",
+      "pins": [
+        {"toolkit":"github","account":"ca_example","actions":["GITHUB_GET_AN_ISSUE"]}
+      ]
+    }
+  ]
+}
+```
+
+**Activation gate (not yet live-verified): keep real work accounts disconnected.**
+Before connecting one, the operator must record both of the following in a
+restricted deployment record:
+
+- Written work-data approval covering the provider, Composio project, data
+  classes, and intended operations. Record the approved provider identity,
+  organization, exact repositories/resources and provider-side OAuth/app
+  permissions. An action allowlist does not restrict which repository an action
+  can read. Confirm the actual provider login and installation/resource grants
+  against this record when connecting; a Composio `user_id` alone is not proof.
+- A redacted disposable-account acceptance run from the deployed Hermes/Murmur
+  client and a second MCP client. Record client versions, observed MCP revision,
+  distinct grants at the same URL, expected list/read canaries, and denial of
+  guessed cross-profile tools. With a second active account for the **same
+  Composio user and toolkit**, revoke the selected pin and repeat the read: it
+  must fail, never return the other account's canary. Record outcomes, not
+  tokens, session URLs, raw payloads or customer data. If either client or the
+  no-fallback check fails, keep work disabled.
+
+1. Connect the account in the Composio project and verify its owner, toolkit,
+   and active `ca_…` ID. Create one fixed Platform session per profile using
+   `POST /api/v3.1/tool_router/session` on `https://backend.composio.dev`.
+   For the example binding, send the following payload. The library also
+   provides `composio.provisioning_body` to generate this payload.
+
+   ```json
+   {
+     "user_id": "workspace:user",
+     "toolkits": {"enable":["github"]},
+     "tools": {"github":{"enable":["GITHUB_GET_AN_ISSUE"]}},
+     "connected_accounts": {"github":["ca_example"]},
+     "manage_connections": {"enable":false},
+     "workbench": {"enable":false,"enable_proxy_execution":false},
+     "search": {"enable":false},
+     "multi_account": {"enable":false},
+     "proxy_execute": {"enable":false},
+     "execute": {"enable_multi_execute":false},
+     "instant": false,
+     "preload": {"tools":["GITHUB_GET_AN_ISSUE"]}
+   }
+   ```
+
+2. Record the returned session ID in a regular file with mode `0600` in a
+   trusted directory. The inventory is a JSON array such as
+   `[{"profile":"work","revision":"1","session_id":"trs_example"}]`.
+   Keep one current row per binding. Select `backend` or `app` to match the
+   exact MCP origin returned by Composio. The accepted hosts are
+   `backend.composio.dev` and `app.composio.dev`, respectively.
+3. Add a route such as
+   `{"profile":"work","name":"issue.read","source":"integrations","upstream_name":"GITHUB_GET_AN_ISSUE","binding":"work-github"}`.
+   Include `issue.read` in the profile's `tools` and configure its ingress
+   grant. Each binding's actions must exactly match the upstream names of its
+   profile's granted routes using that binding. Restart the host. Pig rechecks the remote session configuration,
+   account status, and exact MCP catalog before each managed list or call.
+   Missing or mismatched pins prevent managed dispatch.
+4. For a binding change, bump the revision, provision the replacement, and
+   add its row before restart. Keep retired rows until startup reconciliation
+   succeeds. Before deleting anything Pig requires the complete current local
+   mapping and verifies each current remote session and its account pins. It
+   then deletes retired sessions through the Platform API and accepts
+   an already absent session. Then remove the retired rows. If removing the
+   entire Composio configuration or changing projects, retire the old
+   sessions with the original project key before dropping its inventory.

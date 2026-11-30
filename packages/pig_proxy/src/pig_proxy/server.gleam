@@ -18,6 +18,7 @@ import gleam/http/response
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import logging
 import mist
 import otel/context
@@ -26,6 +27,7 @@ import pig_proxy/circuit_actor
 import pig_proxy/config.{type ProxyConfig}
 import pig_proxy/execution
 import pig_proxy/hackney
+import pig_proxy/mcp/ingress
 import pig_proxy/metrics
 import pig_proxy/metrics_endpoint
 import pig_proxy/model_catalog
@@ -80,9 +82,26 @@ pub opaque type Listener {
 /// Start ingress and retain its supervisor PID so a host can stop listening
 /// before stopping the managed runtime.
 pub fn start_managed(state: ServerState) -> Result(Listener, String) {
+  start_managed_with_mcp(state, None)
+}
+
+/// Start ingress with an optional host-owned MCP dispatcher.
+pub fn start_managed_with_mcp(
+  state: ServerState,
+  mcp: Option(ingress.Ingress),
+) -> Result(Listener, String) {
+  use _ <- result.try(case mcp {
+    None -> Ok(Nil)
+    Some(_) -> ingress.validate_bind(state.config.bind)
+  })
   logging.configure()
   hackney.ensure_started()
-  let handler = fn(req) { handle_request(req, state) }
+  let handler = fn(req: request.Request(mist.Connection)) {
+    case req.path, mcp {
+      "/mcp", Some(mcp) -> ingress.handle(mcp, req)
+      _, _ -> handle_request(req, state)
+    }
+  }
   case
     handler
     |> mist.new

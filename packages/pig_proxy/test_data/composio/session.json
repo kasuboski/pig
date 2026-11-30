@@ -1,0 +1,18 @@
+{
+  "session_id": "trs_fixture",
+  "mcp": {"type": "http", "url": "https://app.composio.dev/tool_router/v3/trs_fixture/mcp"},
+  "config": {
+    "user_id": "workspace:user",
+    "toolkits": {"enabled": ["github"]},
+    "tools": {"github": {"enabled": ["GITHUB_GET_AN_ISSUE"]}},
+    "connected_accounts": {"github": ["ca_fixture"]},
+    "manage_connections": {"enabled": false},
+    "workbench": {"enable": false, "proxy_execution_enabled": false},
+    "search": {"enable": false},
+    "multi_account": {"enable": false},
+    "proxy_execute": {"enable": false},
+    "execute": {"enable_multi_execute": false},
+    "instant": false,
+    "preload": {"tools": ["GITHUB_GET_AN_ISSUE"]}
+  }
+}
