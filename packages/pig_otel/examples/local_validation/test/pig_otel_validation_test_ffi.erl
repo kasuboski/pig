@@ -25,7 +25,7 @@ check(<<"privacy">>) ->
     end, Cases),
     nil;
 check(<<"content_span_name_privacy">>) ->
-    Base = #{scope => <<"pig_proxy">>, version => <<"0.2.0">>, schema => <<>>,
+    Base = #{scope => <<"pig_proxy">>, version => <<"0.3.0">>, schema => <<>>,
              trace_id => <<"0123456789abcdef0123456789abcdef">>,
              span_id => <<"0123456789abcdef">>, start => 1, 'end' => 1,
              status => unset, events => [], links => [],
