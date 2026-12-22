@@ -20,6 +20,7 @@
 //// telemetry registry and trivially testable.
 
 import gleam/bit_array
+import gleam/bool
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
@@ -296,23 +297,11 @@ fn attempt_loop(
   attempt_fn: AttemptFn,
 ) -> CommitResult {
   let first = attempt_fn(executor, request, target, auth)
-  let #(outcome, recovered) = case first, auth, executor.vault {
-    Forward(status: 401, body:, ..), proxy.Codex(token), Some(vault)
-      if !recovered
-    -> {
-      case is_expired_token(body) {
-        True ->
-          case vault.recover_credential(vault, target.id, token) {
-            Some(fresh) -> #(
-              attempt_fn(executor, request, target, proxy.Codex(fresh)),
-              True,
-            )
-            None -> #(first, recovered)
-          }
-        False -> #(first, recovered)
-      }
-    }
-    _, _, _ -> #(first, recovered)
+  let #(outcome, recovered) = case
+    recover_auth(executor, target.id, auth, first, recovered)
+  {
+    Some(fresh) -> #(attempt_fn(executor, request, target, fresh), True)
+    None -> #(first, recovered)
   }
   case outcome {
     Forward(status:, headers:, body:) ->
@@ -344,6 +333,36 @@ fn attempt_loop(
           )
         }
       }
+  }
+}
+
+// Recovery is optional: ineligible requests and unsuccessful refreshes retain
+// the original upstream response. Once recovered, this target cannot refresh
+// again during the same request, even if a subsequent attempt is transient.
+fn recover_auth(
+  executor: Executor,
+  target_id: String,
+  auth: proxy.ResolvedAuth,
+  outcome: AttemptResult,
+  recovered: Bool,
+) -> Option(proxy.ResolvedAuth) {
+  use <- bool.guard(when: recovered, return: None)
+  use vault <- option.then(executor.vault)
+  use token <- option.then(expired_codex_token(outcome, auth))
+  vault.recover_credential(vault, target_id, token)
+  |> option.map(proxy.Codex)
+}
+
+fn expired_codex_token(
+  outcome: AttemptResult,
+  auth: proxy.ResolvedAuth,
+) -> Option(String) {
+  case outcome, auth {
+    Forward(status: 401, body:, ..), proxy.Codex(token) -> {
+      use <- bool.guard(when: !is_expired_token(body), return: None)
+      Some(token)
+    }
+    _, _ -> None
   }
 }
 

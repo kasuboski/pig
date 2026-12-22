@@ -8,6 +8,7 @@
 //// via `pig_proxy/codex_credentials.save`, so pig_proxy never depends on
 //// the Codex CLI to keep credentials valid.
 
+import gleam/bool
 import gleam/erlang/process
 import gleam/option.{type Option}
 import gleam/otp/actor
@@ -144,20 +145,7 @@ fn handle_message(
 ) -> actor.Next(RefreshState, RefreshMsg) {
   case msg {
     Rejected(token, reply) -> {
-      let now = telemetry.system_time()
-      let next = case
-        token == state.creds.access_token,
-        now >= state.next_recovery_ms
-      {
-        True, True -> {
-          let refreshed = do_refresh(flush_pending_write(state))
-          RefreshState(
-            ..refreshed,
-            next_recovery_ms: now + default_check_interval_ms,
-          )
-        }
-        _, _ -> state
-      }
+      let next = recover_rejected_token(state, token)
       let recovered = case next.creds.access_token != token {
         True -> vault.CredentialFound(vault.CodexToken(next.creds.access_token))
         False -> vault.CredentialNotFound
@@ -189,6 +177,16 @@ fn handle_message(
       actor.continue(new_state)
     }
   }
+}
+
+// The actor serializes refreshes. Stale rejections reuse the current token;
+// repeated rejections of the current token respect the recovery cooldown.
+fn recover_rejected_token(state: RefreshState, token: String) -> RefreshState {
+  use <- bool.guard(when: token != state.creds.access_token, return: state)
+  let now = telemetry.system_time()
+  use <- bool.guard(when: now < state.next_recovery_ms, return: state)
+  let refreshed = do_refresh(flush_pending_write(state))
+  RefreshState(..refreshed, next_recovery_ms: now + default_check_interval_ms)
 }
 
 /// Retry persisting credentials whose previous write failed. The pending
