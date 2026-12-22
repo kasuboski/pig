@@ -8,6 +8,7 @@
 //// via `pig_proxy/codex_credentials.save`, so pig_proxy never depends on
 //// the Codex CLI to keep credentials valid.
 
+import gleam/bool
 import gleam/erlang/process
 import gleam/option.{type Option}
 import gleam/otp/actor
@@ -27,6 +28,7 @@ pub const default_refresh_buffer_ms = 300_000
 /// Messages accepted by the refresh actor.
 pub type RefreshMsg {
   Tick
+  Rejected(token: String, reply: process.Subject(vault.CredentialResult))
 }
 
 type RefreshState {
@@ -39,6 +41,7 @@ type RefreshState {
     /// to disk. Retried before any further refresh so a consumed (and
     /// possibly rotated) refresh token is never lost between restarts.
     pending_write: Option(CodexCredentials),
+    next_recovery_ms: Int,
     check_interval_ms: Int,
     refresh_buffer_ms: Int,
     subject: process.Subject(RefreshMsg),
@@ -113,6 +116,9 @@ fn initialise(
     String,
   ) {
   fn(subject) {
+    vault.register_recovery(vault_subject, target_id, fn(token, reply) {
+      process.send(subject, Rejected(token, reply))
+    })
     // Check expiry immediately at startup so an already-expiring token
     // is refreshed without waiting for the full check_interval_ms.
     let _ = process.send_after(subject, 0, Tick)
@@ -123,6 +129,7 @@ fn initialise(
       credentials_path:,
       creds:,
       pending_write: option.None,
+      next_recovery_ms: 0,
       check_interval_ms:,
       refresh_buffer_ms:,
       subject:,
@@ -137,6 +144,15 @@ fn handle_message(
   msg: RefreshMsg,
 ) -> actor.Next(RefreshState, RefreshMsg) {
   case msg {
+    Rejected(token, reply) -> {
+      let next = recover_rejected_token(state, token)
+      let recovered = case next.creds.access_token != token {
+        True -> vault.CredentialFound(vault.CodexToken(next.creds.access_token))
+        False -> vault.CredentialNotFound
+      }
+      process.send(reply, recovered)
+      actor.continue(next)
+    }
     Tick -> {
       // Retry any previously failed persist, then refresh if the current
       // credentials are expired. Expiry is checked every tick regardless of
@@ -161,6 +177,21 @@ fn handle_message(
       actor.continue(new_state)
     }
   }
+}
+
+// The actor serializes refreshes. Stale rejections reuse the current token;
+// repeated rejections of the current token respect the recovery cooldown.
+fn recover_rejected_token(state: RefreshState, token: String) -> RefreshState {
+  use <- bool.guard(when: token != state.creds.access_token, return: state)
+  let now = telemetry.system_time()
+  use <- bool.guard(when: now < state.next_recovery_ms, return: state)
+  let refreshed = do_refresh(flush_pending_write(state))
+  // Refresh may block for its network timeout. Start the full cooldown only
+  // after it completes, including when the refresh fails.
+  RefreshState(
+    ..refreshed,
+    next_recovery_ms: telemetry.system_time() + default_check_interval_ms,
+  )
 }
 
 /// Retry persisting credentials whose previous write failed. The pending

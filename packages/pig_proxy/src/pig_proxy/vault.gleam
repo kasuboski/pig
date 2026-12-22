@@ -8,6 +8,7 @@
 
 import gleam/dict.{type Dict}
 import gleam/erlang/process
+import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import logging
 
@@ -21,6 +22,15 @@ pub type Credential {
 pub type VaultMsg {
   GetCredential(target_id: String, reply_to: process.Subject(CredentialResult))
   RotateToken(target_id: String, new_token: String)
+  RegisterRecovery(
+    target_id: String,
+    recover: fn(String, process.Subject(CredentialResult)) -> Nil,
+  )
+  RecoverCredential(
+    target_id: String,
+    rejected_token: String,
+    reply_to: process.Subject(CredentialResult),
+  )
   GetStatus(reply_to: process.Subject(VaultStatus))
 }
 
@@ -36,11 +46,29 @@ pub type VaultStatus {
 }
 
 type VaultState {
-  VaultState(credentials: Dict(String, Credential))
+  VaultState(
+    credentials: Dict(String, Credential),
+    recovery: Dict(String, fn(String, process.Subject(CredentialResult)) -> Nil),
+  )
 }
 
 fn handle_message(state: VaultState, msg: VaultMsg) {
   case msg {
+    RegisterRecovery(target_id, recover) -> {
+      actor.continue(
+        VaultState(
+          ..state,
+          recovery: dict.insert(state.recovery, target_id, recover),
+        ),
+      )
+    }
+    RecoverCredential(target_id, rejected_token, reply_to) -> {
+      case dict.get(state.recovery, target_id) {
+        Ok(recover) -> recover(rejected_token, reply_to)
+        Error(_) -> process.send(reply_to, CredentialNotFound)
+      }
+      actor.continue(state)
+    }
     GetCredential(target_id, reply_to) -> {
       let result = case dict.get(state.credentials, target_id) {
         Ok(cred) -> CredentialFound(cred)
@@ -73,7 +101,7 @@ fn handle_message(state: VaultState, msg: VaultMsg) {
           state.credentials
         }
       }
-      actor.continue(VaultState(credentials: new_creds))
+      actor.continue(VaultState(..state, credentials: new_creds))
     }
 
     GetStatus(reply_to) -> {
@@ -92,7 +120,7 @@ pub fn start(
   initial: Dict(String, Credential),
 ) -> Result(process.Subject(VaultMsg), actor.StartError) {
   let result =
-    VaultState(credentials: initial)
+    VaultState(credentials: initial, recovery: dict.new())
     |> actor.new
     |> actor.on_message(handle_message)
     |> actor.start
@@ -109,7 +137,7 @@ pub fn start_named(
   initial: Dict(String, Credential),
   name: process.Name(VaultMsg),
 ) -> Result(actor.Started(process.Subject(VaultMsg)), actor.StartError) {
-  VaultState(credentials: initial)
+  VaultState(credentials: initial, recovery: dict.new())
   |> actor.new
   |> actor.on_message(handle_message)
   |> actor.named(name)
@@ -151,4 +179,27 @@ pub fn get_status(
   actor.call(vault, waiting: timeout_ms, sending: fn(reply_to) {
     GetStatus(reply_to)
   })
+}
+
+/// Register the serialized refresh worker without blocking vault reads.
+pub fn register_recovery(
+  vault: process.Subject(VaultMsg),
+  target_id: String,
+  recover: fn(String, process.Subject(CredentialResult)) -> Nil,
+) -> Nil {
+  process.send(vault, RegisterRecovery(target_id, recover))
+}
+
+/// Recover a rejected credential. Timeout preserves the original upstream error.
+pub fn recover_credential(
+  vault: process.Subject(VaultMsg),
+  target_id: String,
+  rejected_token: String,
+) -> Option(String) {
+  let reply = process.new_subject()
+  process.send(vault, RecoverCredential(target_id, rejected_token, reply))
+  case process.receive(reply, 35_000) {
+    Ok(CredentialFound(CodexToken(token))) -> Some(token)
+    _ -> None
+  }
 }

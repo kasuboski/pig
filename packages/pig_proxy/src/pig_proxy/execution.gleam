@@ -20,8 +20,11 @@
 //// telemetry registry and trivially testable.
 
 import gleam/bit_array
+import gleam/bool
+import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
+import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -247,7 +250,7 @@ fn attempt_target(
   attempt_fn: AttemptFn,
 ) -> Outcome {
   let auth = resolve_auth(target, executor.vault)
-  case attempt_loop(executor, request, target, auth, 0, attempt_fn) {
+  case attempt_loop(executor, request, target, auth, 0, False, attempt_fn) {
     CommittedForward(status:, headers:, body:) -> {
       record_success(executor, target.id)
       Committed(
@@ -290,9 +293,17 @@ fn attempt_loop(
   target: UpstreamTarget,
   auth: proxy.ResolvedAuth,
   attempt: Int,
+  recovered: Bool,
   attempt_fn: AttemptFn,
 ) -> CommitResult {
-  case attempt_fn(executor, request, target, auth) {
+  let first = attempt_fn(executor, request, target, auth)
+  let #(outcome, recovered) = case
+    recover_auth(executor, target.id, auth, first, recovered)
+  {
+    Some(fresh) -> #(attempt_fn(executor, request, target, fresh), True)
+    None -> #(first, recovered)
+  }
+  case outcome {
     Forward(status:, headers:, body:) ->
       CommittedForward(status:, headers:, body:)
     Stream(status:, run:) -> Streaming(status:, run:)
@@ -311,9 +322,47 @@ fn attempt_loop(
               <> "ms",
           )
           executor.sleep(delay)
-          attempt_loop(executor, request, target, auth, attempt + 1, attempt_fn)
+          attempt_loop(
+            executor,
+            request,
+            target,
+            resolve_auth(target, executor.vault),
+            attempt + 1,
+            recovered,
+            attempt_fn,
+          )
         }
       }
+  }
+}
+
+// Recovery is optional: ineligible requests and unsuccessful refreshes retain
+// the original upstream response. Once recovered, this target cannot refresh
+// again during the same request, even if a subsequent attempt is transient.
+fn recover_auth(
+  executor: Executor,
+  target_id: String,
+  auth: proxy.ResolvedAuth,
+  outcome: AttemptResult,
+  recovered: Bool,
+) -> Option(proxy.ResolvedAuth) {
+  use <- bool.guard(when: recovered, return: None)
+  use vault <- option.then(executor.vault)
+  use token <- option.then(expired_codex_token(outcome, auth))
+  vault.recover_credential(vault, target_id, token)
+  |> option.map(proxy.Codex)
+}
+
+fn expired_codex_token(
+  outcome: AttemptResult,
+  auth: proxy.ResolvedAuth,
+) -> Option(String) {
+  case outcome, auth {
+    Forward(status: 401, body:, ..), proxy.Codex(token) -> {
+      use <- bool.guard(when: !is_expired_token(body), return: None)
+      Some(token)
+    }
+    _, _ -> None
   }
 }
 
@@ -593,4 +642,12 @@ type CommitResult {
   )
   Streaming(status: Int, run: transport.StreamHandle)
   BudgetExhausted(reason: String)
+}
+
+fn is_expired_token(body: BitArray) -> Bool {
+  let decoder = {
+    use code <- decode.subfield(["error", "code"], decode.string)
+    decode.success(code)
+  }
+  json.parse(body_to_string(body), decoder) == Ok("token_expired")
 }
