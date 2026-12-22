@@ -20,8 +20,10 @@
 //// telemetry registry and trivially testable.
 
 import gleam/bit_array
+import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
+import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -247,7 +249,7 @@ fn attempt_target(
   attempt_fn: AttemptFn,
 ) -> Outcome {
   let auth = resolve_auth(target, executor.vault)
-  case attempt_loop(executor, request, target, auth, 0, attempt_fn) {
+  case attempt_loop(executor, request, target, auth, 0, False, attempt_fn) {
     CommittedForward(status:, headers:, body:) -> {
       record_success(executor, target.id)
       Committed(
@@ -290,9 +292,29 @@ fn attempt_loop(
   target: UpstreamTarget,
   auth: proxy.ResolvedAuth,
   attempt: Int,
+  recovered: Bool,
   attempt_fn: AttemptFn,
 ) -> CommitResult {
-  case attempt_fn(executor, request, target, auth) {
+  let first = attempt_fn(executor, request, target, auth)
+  let #(outcome, recovered) = case first, auth, executor.vault {
+    Forward(status: 401, body:, ..), proxy.Codex(token), Some(vault)
+      if !recovered
+    -> {
+      case is_expired_token(body) {
+        True ->
+          case vault.recover_credential(vault, target.id, token) {
+            Some(fresh) -> #(
+              attempt_fn(executor, request, target, proxy.Codex(fresh)),
+              True,
+            )
+            None -> #(first, recovered)
+          }
+        False -> #(first, recovered)
+      }
+    }
+    _, _, _ -> #(first, recovered)
+  }
+  case outcome {
     Forward(status:, headers:, body:) ->
       CommittedForward(status:, headers:, body:)
     Stream(status:, run:) -> Streaming(status:, run:)
@@ -311,7 +333,15 @@ fn attempt_loop(
               <> "ms",
           )
           executor.sleep(delay)
-          attempt_loop(executor, request, target, auth, attempt + 1, attempt_fn)
+          attempt_loop(
+            executor,
+            request,
+            target,
+            resolve_auth(target, executor.vault),
+            attempt + 1,
+            recovered,
+            attempt_fn,
+          )
         }
       }
   }
@@ -593,4 +623,12 @@ type CommitResult {
   )
   Streaming(status: Int, run: transport.StreamHandle)
   BudgetExhausted(reason: String)
+}
+
+fn is_expired_token(body: BitArray) -> Bool {
+  let decoder = {
+    use code <- decode.subfield(["error", "code"], decode.string)
+    decode.success(code)
+  }
+  json.parse(body_to_string(body), decoder) == Ok("token_expired")
 }

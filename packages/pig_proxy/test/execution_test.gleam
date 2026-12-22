@@ -703,3 +703,182 @@ pub fn streaming_request_propagates_executor_timeout_test() {
   let assert Some(out) = in_memory_transport.last_request(s)
   assert out.timeout_ms == 1000
 }
+
+pub fn expired_codex_recovers_once_before_sync_or_stream_commit_test() {
+  list.each([False, True], fn(streaming) {
+    list.each([True, False], fn(retry_succeeds) {
+      let assert Ok(v) =
+        vault.start(
+          vault.initial_credentials([
+            #("codex", vault.CodexToken("old")),
+          ]),
+        )
+      let refreshed = process.new_subject()
+      vault.register_recovery(v, "codex", fn(rejected, reply) {
+        process.send(refreshed, rejected)
+        process.send(reply, vault.CredentialFound(vault.CodexToken("fresh")))
+      })
+      let expired =
+        bit_array.from_string("{\"error\":{\"code\":\"token_expired\"}}")
+      let second = case retry_succeeds {
+        True -> ok200()
+        False -> transport.Response(401, [], expired)
+      }
+      let assert Ok(s) = case streaming {
+        False ->
+          in_memory_transport.start(
+            [
+              transport.Response(401, [], expired),
+              second,
+            ],
+            transport_error(),
+          )
+        True ->
+          in_memory_transport.start_stream(
+            [
+              in_memory_transport.RejectStream(401, [], expired),
+              case retry_succeeds {
+                True -> committed(200, [], in_memory_transport.StreamDone)
+                False -> in_memory_transport.RejectStream(401, [], expired)
+              },
+            ],
+            failed("unexpected third attempt"),
+          )
+      }
+      let executor =
+        exec_with(in_memory_transport.transport(s), None)
+        |> execution.with_vault(v)
+      let chain =
+        execution.FallbackChain([config.codex_target("codex", "http://x/v1")])
+      let outcome = case streaming {
+        True -> execution.orchestrate_stream(executor, req(), chain)
+        False -> execution.orchestrate(executor, req(), chain)
+      }
+      let expected = case retry_succeeds {
+        True -> 200
+        False -> 401
+      }
+      let status = case outcome {
+        execution.Committed(status:, ..) -> status
+        execution.CommittedStream(status:, run:, ..) -> {
+          transport.cancel(run)
+          status
+        }
+        _ -> 0
+      }
+      let assert True = status == expected
+      let assert Ok("old") = process.receive(refreshed, 1000)
+      let assert Error(_) = process.receive(refreshed, 0)
+      let requests = in_memory_transport.requests(s)
+      let assert [first, second] = requests
+      let assert True =
+        list.contains(first.headers, #("authorization", "Bearer old"))
+      let assert True =
+        list.contains(second.headers, #("authorization", "Bearer fresh"))
+    })
+  })
+}
+
+pub fn unrelated_401_and_api_key_expiry_are_forwarded_test() {
+  list.each([False, True], fn(codex) {
+    let assert Ok(v) =
+      vault.start(
+        vault.initial_credentials([
+          #("codex", vault.CodexToken("old")),
+        ]),
+      )
+    let called = process.new_subject()
+    vault.register_recovery(v, "codex", fn(_, reply) {
+      process.send(called, Nil)
+      process.send(reply, vault.CredentialNotFound)
+    })
+    let body = case codex {
+      True -> "{\"error\":{\"code\":\"invalid_api_key\"}}"
+      False -> "{\"error\":{\"code\":\"token_expired\"}}"
+    }
+    let assert Ok(s) =
+      in_memory_transport.start(
+        [
+          transport.Response(401, [], bit_array.from_string(body)),
+        ],
+        ok200(),
+      )
+    let target = case codex {
+      True -> config.codex_target("codex", "http://x/v1")
+      False -> openai()
+    }
+    let assert execution.Committed(status: 401, ..) =
+      execution.orchestrate(
+        exec_with(in_memory_transport.transport(s), None)
+          |> execution.with_vault(v),
+        req(),
+        execution.FallbackChain([target]),
+      )
+    let assert [_] = in_memory_transport.requests(s)
+    let assert Error(_) = process.receive(called, 0)
+  })
+}
+
+pub fn token_expiry_after_a_transient_retry_still_recovers_test() {
+  let assert Ok(v) =
+    vault.start(
+      vault.initial_credentials([
+        #("codex", vault.CodexToken("old")),
+      ]),
+    )
+  vault.register_recovery(v, "codex", fn(_, reply) {
+    process.send(reply, vault.CredentialFound(vault.CodexToken("fresh")))
+  })
+  let assert Ok(s) =
+    in_memory_transport.start(
+      [
+        status500(),
+        transport.Response(
+          401,
+          [],
+          bit_array.from_string("{\"error\":{\"code\":\"token_expired\"}}"),
+        ),
+        ok200(),
+      ],
+      transport_error(),
+    )
+  let assert execution.Committed(status: 200, ..) =
+    execution.orchestrate(
+      exec_with(in_memory_transport.transport(s), None)
+        |> execution.with_vault(v),
+      req(),
+      execution.FallbackChain([config.codex_target("codex", "http://x/v1")]),
+    )
+  let assert [_, _, fresh] = in_memory_transport.requests(s)
+  let assert True =
+    list.contains(fresh.headers, #("authorization", "Bearer fresh"))
+}
+
+pub fn failed_refresh_preserves_original_401_test() {
+  let assert Ok(v) =
+    vault.start(
+      vault.initial_credentials([
+        #("codex", vault.CodexToken("old")),
+      ]),
+    )
+  vault.register_recovery(v, "codex", fn(_, reply) {
+    process.send(reply, vault.CredentialNotFound)
+  })
+  let body = bit_array.from_string("{\"error\":{\"code\":\"token_expired\"}}")
+  let assert Ok(s) =
+    in_memory_transport.start(
+      [
+        transport.Response(401, [], body),
+      ],
+      ok200(),
+    )
+  let assert execution.Committed(status: 401, body: actual, ..) =
+    execution.orchestrate(
+      exec_with(in_memory_transport.transport(s), None)
+        |> execution.with_vault(v),
+      req(),
+      execution.FallbackChain([config.codex_target("codex", "http://x/v1")]),
+    )
+  let assert True = actual == body
+  let assert [_] = in_memory_transport.requests(s)
+}
