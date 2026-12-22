@@ -186,7 +186,12 @@ fn recover_rejected_token(state: RefreshState, token: String) -> RefreshState {
   let now = telemetry.system_time()
   use <- bool.guard(when: now < state.next_recovery_ms, return: state)
   let refreshed = do_refresh(flush_pending_write(state))
-  RefreshState(..refreshed, next_recovery_ms: now + default_check_interval_ms)
+  // Refresh may block for its network timeout. Start the full cooldown only
+  // after it completes, including when the refresh fails.
+  RefreshState(
+    ..refreshed,
+    next_recovery_ms: telemetry.system_time() + default_check_interval_ms,
+  )
 }
 
 /// Retry persisting credentials whose previous write failed. The pending
